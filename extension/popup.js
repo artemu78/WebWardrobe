@@ -7,6 +7,7 @@ if (typeof Sentry !== 'undefined') {
 
 const API_BASE_URL = "https://nw2ghqgbe5.execute-api.us-east-1.amazonaws.com/prod";
 const SITE_BASE_URL = "https://web-wardrobe.netlify.app";
+const MAX_USER_IMAGE_DIMENSION = 1024;
 
 document.addEventListener('DOMContentLoaded', () => {
   const loginBtn = document.getElementById('login-btn');
@@ -215,8 +216,9 @@ document.addEventListener('DOMContentLoaded', () => {
       uploadBtn.disabled = true;
 
       try {
-        // 0. Generate Thumbnail
-        const thumbnailBlob = await resizeImage(file, 48, 48);
+        // 0. Resize the original if needed, then generate its thumbnail.
+        const userImage = await resizeUserImage(file);
+        const thumbnailBlob = await resizeImage(userImage, 48, 48);
 
         // 1. Get Presigned URLs (Original + Thumbnail)
         statusMsg.textContent = "Getting upload URLs...";
@@ -225,7 +227,7 @@ document.addEventListener('DOMContentLoaded', () => {
           headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             filename: file.name,
-            contentType: file.type,
+            contentType: userImage.type,
             includeThumbnail: true
           })
         });
@@ -241,8 +243,8 @@ document.addEventListener('DOMContentLoaded', () => {
         statusMsg.textContent = "Uploading original...";
         await fetch(data1.uploadUrl, {
           method: 'PUT',
-          body: file,
-          headers: { 'Content-Type': file.type }
+          body: userImage,
+          headers: { 'Content-Type': userImage.type }
         });
 
         // 3. Upload to S3 (Thumbnail)
@@ -418,6 +420,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function resizeUserImage(file) {
+    return resizeImage(file, MAX_USER_IMAGE_DIMENSION, MAX_USER_IMAGE_DIMENSION);
+  }
+
   function resizeImage(file, maxWidth, maxHeight) {
     return new Promise((resolve, reject) => {
       const img = document.createElement('img');
@@ -429,6 +435,11 @@ document.addEventListener('DOMContentLoaded', () => {
           const canvas = document.createElement('canvas');
           let width = img.width;
           let height = img.height;
+
+          if (width <= maxWidth && height <= maxHeight) {
+            resolve(file);
+            return;
+          }
 
           // Calculate aspect ratio
           if (width > height) {

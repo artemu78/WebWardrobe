@@ -5,6 +5,7 @@ import datetime
 import boto3
 import base64
 import urllib.parse
+from io import BytesIO
 
 
 from botocore.exceptions import ClientError
@@ -17,6 +18,34 @@ s3_client = boto3.client('s3')
 import urllib.request
 
 PRICE_PER_CREDIT = 32
+MAX_SHOP_IMAGE_DIMENSION = 1024
+
+
+def resize_shop_image_if_needed(image_data):
+    """Downscale an online shop image to the model input limit, preserving its format."""
+    from PIL import Image, ImageOps
+
+    with Image.open(BytesIO(image_data)) as source_image:
+        image_format = source_image.format
+        mime_type = source_image.get_format_mimetype()
+        image = ImageOps.exif_transpose(source_image)
+
+        if not image_format or not mime_type:
+            raise ValueError("Unsupported shop image format")
+
+        if (
+            image.width <= MAX_SHOP_IMAGE_DIMENSION
+            and image.height <= MAX_SHOP_IMAGE_DIMENSION
+        ):
+            return image_data, mime_type
+
+        image.thumbnail(
+            (MAX_SHOP_IMAGE_DIMENSION, MAX_SHOP_IMAGE_DIMENSION),
+            Image.Resampling.LANCZOS
+        )
+        resized_data = BytesIO()
+        image.save(resized_data, format=image_format)
+        return resized_data.getvalue(), mime_type
 
 def get_user_id_from_token(event):
     """
@@ -790,7 +819,7 @@ def generator_handler(event, context):
         api_url = os.environ['GEMINI_API_URL']
         bucket_name = os.environ['BUCKET_NAME']
 
-        def download_as_base64(url):
+        def download_image(url):
             # Encode URL to handle spaces and special characters
             # We only encode the path part to preserve protocol and domain
             parsed = urllib.parse.urlparse(url)
@@ -803,11 +832,12 @@ def generator_handler(event, context):
             )
             
             with urllib.request.urlopen(req) as response:
-                return base64.b64encode(response.read()).decode('utf-8')
+                return response.read()
 
         print(f"Downloading images for job {job_id}")
-        item_b64 = download_as_base64(item_url)
-        selfie_b64 = download_as_base64(selfie_url)
+        item_image, item_mime_type = resize_shop_image_if_needed(download_image(item_url))
+        item_b64 = base64.b64encode(item_image).decode('utf-8')
+        selfie_b64 = base64.b64encode(download_image(selfie_url)).decode('utf-8')
 
         # Construct Payload for Gemini
         # Note: imageConfig with aspectRatio/imageSize is NOT supported by Gemini API
@@ -816,7 +846,7 @@ def generator_handler(event, context):
             "contents": [{
                 "parts": [
                     {"inline_data": {"mime_type": "image/jpeg", "data": selfie_b64}},
-                    {"inline_data": {"mime_type": "image/jpeg", "data": item_b64}},
+                    {"inline_data": {"mime_type": item_mime_type, "data": item_b64}},
                     {"text": "Take the first image (the person) and dress them in the clothing from the second image. Maintain the person's facial features, pose, and lighting from the first image. Transfer the clothing, textures, and colors from the second image onto the person in a photorealistic style with natural shadows and details. Keep the background from the first image."}
                 ]
             }],
