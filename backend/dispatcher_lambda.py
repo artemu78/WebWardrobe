@@ -19,33 +19,45 @@ import urllib.request
 
 PRICE_PER_CREDIT = 32
 MAX_SHOP_IMAGE_DIMENSION = 1024
+MAX_SHOP_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_SHOP_IMAGE_PIXELS = 20_000_000
+SUPPORTED_SHOP_IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "GIF")
 
 
 def resize_shop_image_if_needed(image_data):
     """Downscale an online shop image to the model input limit, preserving its format."""
+    import warnings
     from PIL import Image, ImageOps
 
-    with Image.open(BytesIO(image_data)) as source_image:
-        image_format = source_image.format
-        mime_type = source_image.get_format_mimetype()
-        image = ImageOps.exif_transpose(source_image)
+    Image.MAX_IMAGE_PIXELS = MAX_SHOP_IMAGE_PIXELS
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        with Image.open(
+            BytesIO(image_data), formats=SUPPORTED_SHOP_IMAGE_FORMATS
+        ) as source_image:
+            if source_image.width * source_image.height > MAX_SHOP_IMAGE_PIXELS:
+                raise ValueError("Shop image exceeds the maximum pixel count")
 
-        if not image_format or not mime_type:
-            raise ValueError("Unsupported shop image format")
+            image_format = source_image.format
+            mime_type = source_image.get_format_mimetype()
+            image = ImageOps.exif_transpose(source_image)
 
-        if (
-            image.width <= MAX_SHOP_IMAGE_DIMENSION
-            and image.height <= MAX_SHOP_IMAGE_DIMENSION
-        ):
-            return image_data, mime_type
+            if not image_format or not mime_type:
+                raise ValueError("Unsupported shop image format")
 
-        image.thumbnail(
-            (MAX_SHOP_IMAGE_DIMENSION, MAX_SHOP_IMAGE_DIMENSION),
-            Image.Resampling.LANCZOS
-        )
-        resized_data = BytesIO()
-        image.save(resized_data, format=image_format)
-        return resized_data.getvalue(), mime_type
+            if (
+                image.width <= MAX_SHOP_IMAGE_DIMENSION
+                and image.height <= MAX_SHOP_IMAGE_DIMENSION
+            ):
+                return image_data, mime_type
+
+            image.thumbnail(
+                (MAX_SHOP_IMAGE_DIMENSION, MAX_SHOP_IMAGE_DIMENSION),
+                Image.Resampling.LANCZOS
+            )
+            resized_data = BytesIO()
+            image.save(resized_data, format=image_format)
+            return resized_data.getvalue(), mime_type
 
 def get_user_id_from_token(event):
     """
@@ -512,6 +524,7 @@ def profile_handler(event, context):
             body = json.loads(event.get('body', '{}'))
             filename = body.get('filename')
             content_type = body.get('contentType', 'image/jpeg')
+            thumbnail_content_type = body.get('thumbnailContentType', content_type)
             include_thumbnail = body.get('includeThumbnail', False)
             
             file_id = str(uuid.uuid4())
@@ -536,7 +549,7 @@ def profile_handler(event, context):
                 thumb_s3_key = f"uploads/{user_id}/{file_id}-{thumb_filename}"
                 thumb_url = s3_client.generate_presigned_url(
                     'put_object',
-                    Params={'Bucket': bucket_name, 'Key': thumb_s3_key, 'ContentType': content_type},
+                    Params={'Bucket': bucket_name, 'Key': thumb_s3_key, 'ContentType': thumbnail_content_type},
                     ExpiresIn=300
                 )
                 response_data['thumbnailUploadUrl'] = thumb_url
@@ -832,7 +845,10 @@ def generator_handler(event, context):
             )
             
             with urllib.request.urlopen(req) as response:
-                return response.read()
+                image_data = response.read(MAX_SHOP_IMAGE_BYTES + 1)
+                if len(image_data) > MAX_SHOP_IMAGE_BYTES:
+                    raise ValueError("Shop image exceeds the maximum download size")
+                return image_data
 
         print(f"Downloading images for job {job_id}")
         item_image, item_mime_type = resize_shop_image_if_needed(download_image(item_url))

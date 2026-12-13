@@ -218,7 +218,7 @@ document.addEventListener('DOMContentLoaded', () => {
       try {
         // 0. Resize the original if needed, then generate its thumbnail.
         const userImage = await resizeUserImage(file);
-        const thumbnailBlob = await resizeImage(userImage, 48, 48);
+        const thumbnailBlob = await resizeImage(userImage, 48, 48, 'image/png');
 
         // 1. Get Presigned URLs (Original + Thumbnail)
         statusMsg.textContent = "Getting upload URLs...";
@@ -228,6 +228,7 @@ document.addEventListener('DOMContentLoaded', () => {
           body: JSON.stringify({
             filename: file.name,
             contentType: userImage.type,
+            thumbnailContentType: thumbnailBlob.type,
             includeThumbnail: true
           })
         });
@@ -241,19 +242,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // 2. Upload to S3 (Original)
         statusMsg.textContent = "Uploading original...";
-        await fetch(data1.uploadUrl, {
+        const originalUpload = await fetch(data1.uploadUrl, {
           method: 'PUT',
           body: userImage,
           headers: { 'Content-Type': userImage.type }
         });
+        if (!originalUpload.ok) {
+          throw new Error(`Original image upload failed (${originalUpload.status})`);
+        }
 
         // 3. Upload to S3 (Thumbnail)
         statusMsg.textContent = "Uploading thumbnail...";
-        await fetch(data1.thumbnailUploadUrl, {
+        const thumbnailUpload = await fetch(data1.thumbnailUploadUrl, {
           method: 'PUT',
           body: thumbnailBlob,
-          headers: { 'Content-Type': file.type }
+          headers: { 'Content-Type': thumbnailBlob.type }
         });
+        if (!thumbnailUpload.ok) {
+          throw new Error(`Thumbnail upload failed (${thumbnailUpload.status})`);
+        }
 
         // 4. Confirm
         statusMsg.textContent = "Saving profile...";
@@ -420,11 +427,35 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function resizeUserImage(file) {
+  async function resizeUserImage(file) {
+    if (file.type === 'image/gif') {
+      const dimensions = await getImageDimensions(file);
+      if (dimensions.width > MAX_USER_IMAGE_DIMENSION || dimensions.height > MAX_USER_IMAGE_DIMENSION) {
+        throw new Error('GIF images larger than 1024×1024 cannot be resized without changing their format. Please resize the GIF before uploading.');
+      }
+      // Keep the original GIF so its format and animation are preserved.
+      return file;
+    }
     return resizeImage(file, MAX_USER_IMAGE_DIMENSION, MAX_USER_IMAGE_DIMENSION);
   }
 
-  function resizeImage(file, maxWidth, maxHeight) {
+  function getImageDimensions(file) {
+    return new Promise((resolve, reject) => {
+      const image = document.createElement('img');
+      const objectUrl = URL.createObjectURL(file);
+      image.onload = () => {
+        URL.revokeObjectURL(objectUrl);
+        resolve({ width: image.width, height: image.height });
+      };
+      image.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Could not read the selected image.'));
+      };
+      image.src = objectUrl;
+    });
+  }
+
+  function resizeImage(file, maxWidth, maxHeight, outputType = null) {
     return new Promise((resolve, reject) => {
       const img = document.createElement('img');
       const reader = new FileReader();
@@ -436,7 +467,7 @@ document.addEventListener('DOMContentLoaded', () => {
           let width = img.width;
           let height = img.height;
 
-          if (width <= maxWidth && height <= maxHeight) {
+          if (width <= maxWidth && height <= maxHeight && (!outputType || outputType === file.type)) {
             resolve(file);
             return;
           }
@@ -460,8 +491,16 @@ document.addEventListener('DOMContentLoaded', () => {
           ctx.drawImage(img, 0, 0, width, height);
 
           canvas.toBlob((blob) => {
+            if (!blob) {
+              reject(new Error('Could not resize the selected image.'));
+              return;
+            }
+            if (!outputType && blob.type !== file.type) {
+              reject(new Error(`This browser cannot resize ${file.type || 'this image format'} without changing its format.`));
+              return;
+            }
             resolve(blob);
-          }, file.type);
+          }, outputType || file.type);
         };
       };
       reader.onerror = reject;
