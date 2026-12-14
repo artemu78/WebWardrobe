@@ -14,6 +14,6 @@
         "dev:site": "npm run dev -w site"
     },
     "devDependencies": {
-        "@playwright/test": "^1.52.0"
+        "@playwright/test": "^1.66.0"
     }
 }

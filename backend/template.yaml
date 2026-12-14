@@ -222,6 +222,17 @@ Resources:
             Path: /status/{jobId}
             Method: GET
 
+  ImageProcessingLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: web-wardrobe-image-processing
+      ContentUri: image-processing-layer/
+      CompatibleRuntimes:
+        - python3.11
+    Metadata:
+      BuildMethod: python3.11
+      BuildArchitecture: x86_64
+
   # -------------------------------------------------------------------------
   # Generator Lambda (Gemini Integration)
   # -------------------------------------------------------------------------
@@ -230,7 +241,10 @@ Resources:
     Properties:
       CodeUri: .
       Handler: dispatcher_lambda.generator_handler
-      Runtime: python3.9
+      Runtime: python3.11
+      Layers:
+        - !Ref ImageProcessingLayer
+      MemorySize: 1024
       Timeout: 60 # Give it time to download and generate
       Policies:
         - S3CrudPolicy:
